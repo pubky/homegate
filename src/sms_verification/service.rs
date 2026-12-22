@@ -141,7 +141,6 @@ impl SmsVerificationService {
             PreludeCreateVerificationResponse::Success { id } => id,
             PreludeCreateVerificationResponse::Retry { id } => {
                 tracing::info!(
-                    phone_number = %request.phone_number,
                     prelude_id = %id,
                     "User retrying verification code"
                 );

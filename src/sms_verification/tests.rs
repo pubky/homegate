@@ -1684,6 +1684,16 @@ async fn test_service_blocked_phone_number(pool: PgPool) {
 
 #[sqlx::test]
 async fn test_service_retry_response_from_prelude(pool: PgPool) {
+    let log_file = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(log_file.reopen().unwrap())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    // With a single dispatcher, a parallel test that has no subscriber and
+    // reaches a log line first turns that line off here too.
+    let _second_dispatcher = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let servers = WiremockServers::start().await;
     let metrics = crate::shared::Metrics::new();
     let mut service = create_service_with_metrics(&servers, metrics.clone());
@@ -1744,6 +1754,11 @@ async fn test_service_retry_response_from_prelude(pool: PgPool) {
         metrics.verification_started(crate::shared::SignupType::Sms),
         0
     );
+
+    // The retry is logged, without the phone number.
+    let logs = std::fs::read_to_string(log_file.path()).unwrap();
+    assert!(logs.contains("User retrying verification code"), "{logs}");
+    assert!(!logs.contains("30555555555"), "{logs}");
 }
 
 #[sqlx::test]
