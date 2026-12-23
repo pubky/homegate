@@ -11,7 +11,7 @@ use crate::shared::{
 use super::error::IpVerificationError;
 use super::types::IpVerificationResponse;
 
-const IP_VERIFICATIONS_TABLE: VerificationTable = VerificationTable {
+pub(crate) const IP_VERIFICATIONS_TABLE: VerificationTable = VerificationTable {
     name: "ip_verifications",
     hash_column: "ip_address_hash",
     signup_type: SignupType::Ip,

@@ -23,8 +23,10 @@
 //!    error enum a `#[from] HasherBusy` variant that maps to 503.
 //! 3. **Create a table** to record issuance, via a migration in
 //!    `infrastructure::sql::migrations` with the columns `id`, `<your>_hash`,
-//!    `signup_code`, `created_at`, plus an index on `(<your>_hash, created_at)`
-//!    — copy `m20260630_create_google_verifications`.
+//!    `created_at`, plus an index on `(<your>_hash, created_at)`. Do not store
+//!    the signup code: it would link the identity to the account that redeems
+//!    it. Add the table to `crate::shared::data_retention` so its rows are
+//!    deleted once they are older than the annual window.
 //! 4. **Describe the table** with a [`VerificationTable`] const in your service
 //!    (adding a [`SignupType`] variant for the metrics `type` label) and call
 //!    [`RateLimitedSignupIssuer::issue`] with the identity hash.
@@ -46,8 +48,10 @@ use crate::infrastructure::config::SignupQuotaConfig;
 use crate::infrastructure::sql::{DbError, SqlDb, UnifiedExecutor};
 use crate::shared::{HomeserverAdminAPI, Metrics, SignupType};
 
-const WEEKLY_WINDOW_DAYS: i64 = 7;
-const ANNUAL_WINDOW_DAYS: i64 = 365;
+pub(crate) const WEEKLY_WINDOW_DAYS: i64 = 7;
+/// The longest window a rate limit looks back over. Rows older than this are
+/// deleted by `crate::shared::data_retention`.
+pub(crate) const ANNUAL_WINDOW_DAYS: i64 = 365;
 
 /// The table a provider records issued verifications in.
 #[derive(Clone, Copy, Debug)]
@@ -152,7 +156,7 @@ impl RateLimitedSignupIssuer {
         let signup_code = self.generate_signup_token().await?;
 
         let mut executor: UnifiedExecutor<'_> = (&mut tx).into();
-        self.record_verification(&mut executor, identity_hash, &signup_code)
+        self.record_verification(&mut executor, identity_hash)
             .await?;
 
         drop(executor);
@@ -275,12 +279,11 @@ impl RateLimitedSignupIssuer {
         &self,
         executor: &mut UnifiedExecutor<'_>,
         identity_hash: &str,
-        signup_code: &str,
     ) -> Result<(), DbError> {
         let statement = Query::insert()
             .into_table(self.table.name)
-            .columns([self.table.hash_column, "signup_code"])
-            .values([identity_hash.into(), signup_code.into()])
+            .columns([self.table.hash_column])
+            .values([identity_hash.into()])
             .expect("Failed to build insert query")
             .to_owned();
 

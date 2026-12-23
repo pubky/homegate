@@ -14,7 +14,7 @@ use crate::shared::{
 use super::error::GoogleVerificationError;
 use super::types::GoogleVerificationResponse;
 
-const GOOGLE_VERIFICATIONS_TABLE: VerificationTable = VerificationTable {
+pub(crate) const GOOGLE_VERIFICATIONS_TABLE: VerificationTable = VerificationTable {
     name: "google_verifications",
     hash_column: "google_identity_hash",
     signup_type: SignupType::Google,

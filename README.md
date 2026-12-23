@@ -38,6 +38,25 @@ This code generates a secret which is written to local disk at `~/.homegate/pepp
 
 If this value is lost then you lose the ability to match phone numbers which have been already verified to phone numbers of new verification requests - this is turn means that the verification limits will not be enforced.
 
+## Data retention
+
+Homegate stores one row per SMS, IP, Google and Apple verification so that it can enforce the weekly and annual limits. A row holds a secret-peppered Argon2id hash of the identifier (phone number, IP address, or Google/Apple issuer and subject) and timestamps; the raw identifier is never stored. An SMS row also holds the session's status and, while the session is pending, its Prelude verification ID. A Lightning row holds the invoice's payment hash and amount.
+
+Signup codes are not stored, except for a paid Lightning verification, where the client fetches the code by polling. The homeserver records which user redeemed each signup code, so a stored code would link the hashed identifier to that user's public key.
+
+A background task deletes rows on startup and then every hour:
+
+| Rows | Deleted |
+|---|---|
+| Verified SMS sessions | 365 days after verification |
+| Pending or failed SMS sessions | 7 days after they were created or failed |
+| IP, Google and Apple verifications | 365 days after creation |
+| Paid Lightning verifications, including the signup code | 7 days after payment |
+
+365 days is the annual limit's window: deleting a row earlier would stop the limit from counting it. The Prelude verification ID of an SMS session is cleared as soon as the session is verified or fails. Unpaid Lightning verifications hold no signup code and are kept, so an invoice paid while homegate was down is still honoured.
+
+The policy lives in `src/shared/data_retention.rs`.
+
 ## Overload protection
 
 Identifiers are hashed with Argon2id, which deliberately takes around 100 ms of CPU and 19 MiB of memory per hash. Hashing runs on Tokio's blocking thread pool, at most one hash per CPU at a time (set `max_concurrent_hashes` in `config.toml` to change this, e.g. in a container without a CPU limit, where every host CPU counts). When every slot is taken, SMS, IP and Google verification answer `503` with `Retry-After: 1` straight away instead of queueing the work.

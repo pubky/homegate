@@ -648,6 +648,8 @@ paths:
         
         Returns the verification details including payment status, invoice information, and signup code (if payment is confirmed).
         
+        A paid verification and its signup code are deleted 7 days after payment. After that this endpoint returns 404.
+        
         The id must be a valid UUID.
       operationId: getLnVerification
       tags:
@@ -728,6 +730,8 @@ paths:
         - Return a timeout error if payment is not confirmed within 60 seconds
         
         If a timeout occurs, the client should retry the request. The payment may still be processing.
+        
+        A paid verification and its signup code are deleted 7 days after payment. After that this endpoint returns 404.
         
         The id must be a valid UUID.
       operationId: awaitLnVerification

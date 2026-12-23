@@ -13,3 +13,4 @@ mod tests;
 mod types;
 
 pub use http::router;
+pub(crate) use service::GOOGLE_VERIFICATIONS_TABLE;

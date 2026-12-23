@@ -1,3 +1,4 @@
+pub(crate) mod data_retention;
 pub(crate) mod hasher_argon2id;
 mod homeserver_admin_api;
 pub(crate) mod jwks_cache;
