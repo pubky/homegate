@@ -4,6 +4,7 @@ use crate::infrastructure::config::SmsVerificationConfig;
 use crate::infrastructure::sql::{SqlDb, UnifiedExecutor};
 use crate::shared::HasherArgon2id;
 use crate::shared::HomeserverAdminAPI;
+use crate::shared::rate_limited_signup_issuer::ANNUAL_WINDOW_DAYS;
 use crate::shared::{Metrics, RejectionReason, SignupType};
 use crate::sms_verification::error::SmsVerificationError;
 use crate::sms_verification::prelude_api::{
@@ -15,7 +16,6 @@ use crate::sms_verification::types::{
 };
 
 const WEEKLY_WINDOW_DAYS: i64 = 7;
-const ANNUAL_WINDOW_DAYS: i64 = 365;
 
 #[derive(Clone, Debug)]
 pub struct SmsVerificationService {
@@ -232,7 +232,7 @@ impl SmsVerificationService {
                     }
                 };
 
-                SmsVerificationRepository::mark_verified(&mut executor, &id, &code).await?;
+                SmsVerificationRepository::mark_verified(&mut executor, &id).await?;
                 self.metrics.record_signup_code_issued(SignupType::Sms);
 
                 Ok(ValidateCodeResponse::Valid {

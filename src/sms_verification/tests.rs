@@ -14,7 +14,9 @@ use crate::shared::HasherArgon2id;
 use crate::shared::HomeserverAdminAPI;
 use crate::sms_verification::error::SmsVerificationError;
 use crate::sms_verification::prelude_api::{PreludeAPI, PreludeBlockedReason};
-use crate::sms_verification::repository::{SmsVerificationRepository, VerificationStatus};
+use crate::sms_verification::repository::{
+    SmsVerificationEntity, SmsVerificationRepository, VerificationStatus,
+};
 use crate::sms_verification::service::SmsVerificationService;
 use crate::sms_verification::{
     Code, CreateVerificationRequest, PhoneNumber, ValidateCodeRequest, ValidateCodeResponse,
@@ -139,14 +141,14 @@ async fn test_service_full_verification_flow(pool: PgPool) {
         after_init.phone_number_hash, hashed_phone,
         "Phone number should be hashed"
     );
-    let verification_id = after_init.prelude_id.clone();
+    assert_eq!(
+        after_init.prelude_id.as_deref(),
+        Some("verification-id-123"),
+        "prelude_id should be set while the session is pending"
+    );
     assert!(
         after_init.finalised_at.is_none(),
         "finalised_at should be NULL after init"
-    );
-    assert!(
-        after_init.signup_code.is_none(),
-        "signup_code should be NULL after init"
     );
     assert_eq!(
         after_init.status,
@@ -170,7 +172,7 @@ async fn test_service_full_verification_flow(pool: PgPool) {
 
     // Step 3: Query database to verify state updated correctly
     let after_verify =
-        SmsVerificationRepository::get_by_prelude_id(&mut executor, &verification_id)
+        SmsVerificationRepository::get_by_phone_number(&mut executor, &phone, &test_phone_hasher())
             .await
             .expect("Should find verification in database");
 
@@ -193,20 +195,15 @@ async fn test_service_full_verification_flow(pool: PgPool) {
         diff_secs
     );
 
-    // Check signup code
-    assert!(
-        after_verify.signup_code.is_some(),
-        "signup_code should be generated after verification"
-    );
-    let signup_code_str = after_verify.signup_code.as_ref().unwrap();
     assert_eq!(
         after_verify.status,
         VerificationStatus::Verified,
         "status should be VERIFIED after successful verification"
     );
-    assert!(
-        !signup_code_str.is_empty(),
-        "signup_code should not be empty"
+    // Nothing in the row leads to Prelude's records or to the account.
+    assert_eq!(
+        after_verify.prelude_id, None,
+        "prelude_id should be cleared after verification"
     );
 }
 
@@ -1032,7 +1029,7 @@ async fn test_service_expired_or_not_found_with_mismatched_prelude_id(pool: PgPo
             .await
             .unwrap();
     assert_eq!(record.status, VerificationStatus::Pending);
-    assert_eq!(record.prelude_id, "verification-id-123");
+    assert_eq!(record.prelude_id.as_deref(), Some("verification-id-123"));
 
     // Mock Prelude to return expired_or_not_found with DIFFERENT prelude_id
     use serde_json::json;
@@ -1560,26 +1557,19 @@ async fn test_service_multiple_wrong_code_attempts(pool: PgPool) {
 
     // Verify final state is VERIFIED
     let hashed_phone_multi = test_phone_hasher().hash(phone.as_str()).await.unwrap();
-    let (status_final, finalised_at_final, signup_code): (
-        String,
-        Option<chrono::NaiveDateTime>,
-        Option<String>,
-    ) = sqlx::query_as(
-        "SELECT status, finalised_at, signup_code FROM sms_verifications WHERE phone_number_hash = $1",
-    )
-    .bind(&hashed_phone_multi)
-    .fetch_one(db.pool())
-    .await
-    .expect("Should find verification");
+    let (status_final, finalised_at_final): (String, Option<chrono::NaiveDateTime>) =
+        sqlx::query_as(
+            "SELECT status, finalised_at FROM sms_verifications WHERE phone_number_hash = $1",
+        )
+        .bind(&hashed_phone_multi)
+        .fetch_one(db.pool())
+        .await
+        .expect("Should find verification");
 
     assert_eq!(status_final, "VERIFIED", "Status should be VERIFIED");
     assert!(
         finalised_at_final.is_some(),
         "finalised_at should be set after verification"
-    );
-    assert!(
-        signup_code.is_some(),
-        "signup_code should be set after verification"
     );
 }
 
@@ -1761,6 +1751,15 @@ async fn test_service_retry_response_from_prelude(pool: PgPool) {
     assert!(!logs.contains("30555555555"), "{logs}");
 }
 
+async fn restore_prelude_id(db: &SqlDb, phone_number_hash: &str, prelude_id: &str) {
+    sqlx::query("UPDATE sms_verifications SET prelude_id = $1 WHERE phone_number_hash = $2")
+        .bind(prelude_id)
+        .bind(phone_number_hash)
+        .execute(db.pool())
+        .await
+        .unwrap();
+}
+
 #[sqlx::test]
 async fn test_repository_state_mutation_protection(pool: PgPool) {
     let servers = WiremockServers::start().await;
@@ -1812,7 +1811,8 @@ async fn test_repository_state_mutation_protection(pool: PgPool) {
         .await
         .expect("send_code should succeed");
 
-    // Get the prelude_id and original signup_code
+    // The Prelude mock answers every session with this ID.
+    let prelude_id = "verification-id-123";
     let mut executor = db.pool().into();
     let record1 = SmsVerificationRepository::get_by_phone_number(
         &mut executor,
@@ -1821,17 +1821,13 @@ async fn test_repository_state_mutation_protection(pool: PgPool) {
     )
     .await
     .expect("Should find verification");
-    let prelude_id1 = record1.prelude_id;
-    let original_signup_code = record1.signup_code.expect("signup_code should be set");
+    assert_eq!(record1.status, VerificationStatus::Verified);
+    // Finalising cleared the Prelude ID. Put it back, so that the status is
+    // the only thing that protects the record below.
+    restore_prelude_id(&db, &record1.phone_number_hash, prelude_id).await;
 
-    // Try to call mark_verified again with different signup code
-    let different_signup_code = "different-signup-code";
-    let result = SmsVerificationRepository::mark_verified(
-        &mut executor,
-        &prelude_id1,
-        different_signup_code,
-    )
-    .await;
+    // Try to call mark_verified again
+    let result = SmsVerificationRepository::mark_verified(&mut executor, prelude_id).await;
 
     // Should return NotFound error (0 rows affected)
     match result {
@@ -1844,22 +1840,22 @@ async fn test_repository_state_mutation_protection(pool: PgPool) {
         ),
     }
 
-    // Verify database unchanged (still has original signup code)
-    let signup_code_after: String =
-        sqlx::query_scalar("SELECT signup_code FROM sms_verifications WHERE prelude_id = $1")
-            .bind(&prelude_id1)
-            .fetch_one(db.pool())
-            .await
-            .expect("Should find verification");
-
+    // Verify database unchanged (still finalised at the original time)
+    let record1_after = SmsVerificationRepository::get_by_phone_number(
+        &mut executor,
+        &phone1,
+        &test_phone_hasher(),
+    )
+    .await
+    .expect("Should find verification");
     assert_eq!(
-        signup_code_after, original_signup_code,
-        "Signup code should be unchanged"
+        record1_after.finalised_at, record1.finalised_at,
+        "finalised_at should be unchanged"
     );
 
     // Scenario 2: mark_failed on already VERIFIED record
     let result =
-        SmsVerificationRepository::mark_failed(&mut executor, &prelude_id1, "test_reason").await;
+        SmsVerificationRepository::mark_failed(&mut executor, prelude_id, "test_reason").await;
 
     // Should return NotFound error (0 rows affected)
     match result {
@@ -1873,9 +1869,10 @@ async fn test_repository_state_mutation_protection(pool: PgPool) {
     }
 
     // Verify database unchanged (still VERIFIED)
+    let hashed_phone1 = test_phone_hasher().hash(phone1.as_str()).await.unwrap();
     let status1: String =
-        sqlx::query_scalar("SELECT status FROM sms_verifications WHERE prelude_id = $1")
-            .bind(&prelude_id1)
+        sqlx::query_scalar("SELECT status FROM sms_verifications WHERE phone_number_hash = $1")
+            .bind(&hashed_phone1)
             .fetch_one(db.pool())
             .await
             .expect("Should find verification");
@@ -1935,7 +1932,7 @@ async fn test_repository_state_mutation_protection(pool: PgPool) {
 
     // Verify we have a FAILED record before trying to mark it as verified
     let hashed_phone2_mut = test_phone_hasher().hash(phone2.as_str()).await.unwrap();
-    let (prelude_id2, status_before_mark): (String, String) = sqlx::query_as(
+    let (prelude_id2, status_before_mark): (Option<String>, String) = sqlx::query_as(
         "SELECT prelude_id, status FROM sms_verifications WHERE phone_number_hash = $1",
     )
     .bind(&hashed_phone2_mut)
@@ -1947,11 +1944,14 @@ async fn test_repository_state_mutation_protection(pool: PgPool) {
         status_before_mark, "FAILED",
         "Status should be FAILED before attempting mark_verified"
     );
+    assert_eq!(
+        prelude_id2, None,
+        "prelude_id should be cleared for a FAILED record"
+    );
+    restore_prelude_id(&db, &hashed_phone2_mut, prelude_id).await;
 
     // Try to call mark_verified on FAILED record
-    let signup_code2 = "another-signup-code";
-    let result =
-        SmsVerificationRepository::mark_verified(&mut executor, &prelude_id2, signup_code2).await;
+    let result = SmsVerificationRepository::mark_verified(&mut executor, prelude_id).await;
 
     // Should return NotFound error (0 rows affected)
     match result {
@@ -1976,20 +1976,18 @@ async fn test_repository_state_mutation_protection(pool: PgPool) {
         status2, "FAILED",
         "Status should remain FAILED after failed mark_verified attempt"
     );
+}
 
-    // Verify signup_code is still NULL for FAILED record
-    let signup_code_failed: Option<String> = sqlx::query_scalar(
-        "SELECT signup_code FROM sms_verifications WHERE phone_number_hash = $1",
+/// The one FAILED session of a phone number. A finalised session has no
+/// Prelude ID to look it up by.
+async fn failed_session(db: &SqlDb, phone_number_hash: &str) -> SmsVerificationEntity {
+    sqlx::query_as(
+        "SELECT * FROM sms_verifications WHERE phone_number_hash = $1 AND status = 'FAILED'",
     )
-    .bind(&hashed_phone2_mut)
+    .bind(phone_number_hash)
     .fetch_one(db.pool())
     .await
-    .expect("Should find verification");
-
-    assert!(
-        signup_code_failed.is_none(),
-        "Signup code should remain NULL for FAILED record"
-    );
+    .expect("Should find one failed session")
 }
 
 #[sqlx::test]
@@ -2017,15 +2015,13 @@ async fn test_create_verification_session_supersession(pool: PgPool) {
         .await
         .expect("Second create should succeed");
 
-    let old_record = SmsVerificationRepository::get_by_prelude_id(&mut executor, prelude_id_1)
-        .await
-        .expect("Should find old session");
-    assert_eq!(old_record.status, VerificationStatus::Failed);
+    let old_record = failed_session(&db, &hashed_phone1).await;
     assert_eq!(
         old_record.failure_reason,
         Some("superseded_by_new_session".to_string())
     );
     assert!(old_record.finalised_at.is_some());
+    assert_eq!(old_record.prelude_id, None);
 
     let new_record = SmsVerificationRepository::get_by_prelude_id(&mut executor, prelude_id_2)
         .await
@@ -2090,11 +2086,8 @@ async fn test_create_verification_session_supersession(pool: PgPool) {
         .await
         .expect("Mark failed should succeed");
 
-    let failed_record =
-        SmsVerificationRepository::get_by_prelude_id(&mut executor, prelude_id_failed)
-            .await
-            .expect("Should find failed session");
-    assert_eq!(failed_record.status, VerificationStatus::Failed);
+    let failed_record = failed_session(&db, &hashed_phone3).await;
+    assert_eq!(failed_record.prelude_id, None);
 
     // Create new session - should succeed without superseding FAILED session
     SmsVerificationRepository::create_verification(
@@ -2105,11 +2098,7 @@ async fn test_create_verification_session_supersession(pool: PgPool) {
     .await
     .expect("Create after failed should succeed");
 
-    let still_failed =
-        SmsVerificationRepository::get_by_prelude_id(&mut executor, prelude_id_failed)
-            .await
-            .expect("Should find old failed session");
-    assert_eq!(still_failed.status, VerificationStatus::Failed);
+    let still_failed = failed_session(&db, &hashed_phone3).await;
     assert_eq!(
         still_failed.failure_reason,
         Some("test_failure".to_string())

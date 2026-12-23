@@ -2,7 +2,7 @@ use crate::infrastructure::sql::{DbError, UnifiedExecutor};
 #[cfg(test)]
 use crate::sms_verification::PhoneNumber;
 use chrono::NaiveDateTime;
-use sea_query::{Expr, PostgresQueryBuilder, Query};
+use sea_query::{Expr, PostgresQueryBuilder, Query, SimpleExpr};
 use sea_query_binder::SqlxBinder;
 use sqlx::Row;
 
@@ -32,10 +32,10 @@ impl VerificationStatus {
 pub struct SmsVerificationEntity {
     pub id: i32,
     pub phone_number_hash: String,
-    pub prelude_id: String,
+    /// Set while the session is pending, cleared when it is finalised.
+    pub prelude_id: Option<String>,
     pub created_at: NaiveDateTime,
     pub finalised_at: Option<NaiveDateTime>,
-    pub signup_code: Option<String>,
     pub status: VerificationStatus,
     pub failure_reason: Option<String>,
     pub attempts: i32,
@@ -43,6 +43,26 @@ pub struct SmsVerificationEntity {
 
 #[derive(Clone, Debug)]
 pub struct SmsVerificationRepository;
+
+/// Column values that finalise a session.
+///
+/// The Prelude ID is cleared: it is only needed to find a session while it is
+/// pending, and afterwards it would link the row to Prelude's records of the
+/// phone number.
+fn finalised_values(
+    status: VerificationStatus,
+    failure_reason: Option<&str>,
+) -> Vec<(&'static str, SimpleExpr)> {
+    let mut values = vec![
+        ("status", status.as_str().into()),
+        ("finalised_at", Expr::current_timestamp().into()),
+        ("prelude_id", Option::<String>::None.into()),
+    ];
+    if let Some(failure_reason) = failure_reason {
+        values.push(("failure_reason", failure_reason.into()));
+    }
+    values
+}
 
 impl SmsVerificationRepository {
     /// Create a new SMS verification record, superseding any existing PENDING session with different prelude_id
@@ -92,11 +112,10 @@ impl SmsVerificationRepository {
 
             let update_statement = Query::update()
                 .table("sms_verifications")
-                .values([
-                    ("status", VerificationStatus::Failed.as_str().into()),
-                    ("finalised_at", Expr::current_timestamp().into()),
-                    ("failure_reason", "superseded_by_new_session".into()),
-                ])
+                .values(finalised_values(
+                    VerificationStatus::Failed,
+                    Some("superseded_by_new_session"),
+                ))
                 .and_where(Expr::col("prelude_id").eq(old_prelude_id))
                 .and_where(Expr::col("status").eq(VerificationStatus::Pending.as_str()))
                 .to_owned();
@@ -235,20 +254,16 @@ impl SmsVerificationRepository {
         Ok(attempts)
     }
 
-    /// Verify an SMS by setting finalised_at, status, and signup_code
+    /// Mark a pending session as verified. The signup code issued for it is
+    /// not stored: it would link the phone number hash to the account that
+    /// redeems it.
     pub async fn mark_verified(
         executor: &mut UnifiedExecutor<'_>,
         prelude_id: &str,
-        signup_code: &str,
     ) -> Result<(), DbError> {
-        // Update the verification record
         let update_statement = Query::update()
             .table("sms_verifications")
-            .values([
-                ("finalised_at", Expr::current_timestamp().into()),
-                ("signup_code", signup_code.into()),
-                ("status", VerificationStatus::Verified.as_str().into()),
-            ])
+            .values(finalised_values(VerificationStatus::Verified, None))
             .and_where(Expr::col("prelude_id").eq(prelude_id))
             .and_where(Expr::col("status").eq(VerificationStatus::Pending.as_str())) // Safety: only update if pending
             .to_owned();
@@ -272,11 +287,10 @@ impl SmsVerificationRepository {
     ) -> Result<(), DbError> {
         let update_statement = Query::update()
             .table("sms_verifications")
-            .values([
-                ("status", VerificationStatus::Failed.as_str().into()),
-                ("finalised_at", Expr::current_timestamp().into()),
-                ("failure_reason", failure_reason.into()),
-            ])
+            .values(finalised_values(
+                VerificationStatus::Failed,
+                Some(failure_reason),
+            ))
             .and_where(Expr::col("prelude_id").eq(prelude_id))
             .and_where(Expr::col("status").eq(VerificationStatus::Pending.as_str())) // Safety: only update if pending
             .to_owned();
@@ -301,11 +315,10 @@ impl SmsVerificationRepository {
     ) -> Result<(), DbError> {
         let update_statement = Query::update()
             .table("sms_verifications")
-            .values([
-                ("status", VerificationStatus::Failed.as_str().into()),
-                ("finalised_at", Expr::current_timestamp().into()),
-                ("failure_reason", failure_reason.into()),
-            ])
+            .values(finalised_values(
+                VerificationStatus::Failed,
+                Some(failure_reason),
+            ))
             .and_where(Expr::col("phone_number_hash").eq(phone_number_hash))
             .and_where(Expr::col("status").eq(VerificationStatus::Pending.as_str()))
             .to_owned();
@@ -341,7 +354,6 @@ impl SmsVerificationRepository {
                 "prelude_id",
                 "created_at",
                 "finalised_at",
-                "signup_code",
                 "status",
                 "failure_reason",
                 "attempts",
@@ -370,7 +382,6 @@ impl SmsVerificationRepository {
                 "prelude_id",
                 "created_at",
                 "finalised_at",
-                "signup_code",
                 "status",
                 "failure_reason",
                 "attempts",

@@ -11,6 +11,7 @@ use crate::infrastructure::sql::{
         m20260324_create_ip_verifications::M20260324CreateIpVerifications,
         m20260630_create_google_verifications::M20260630CreateGoogleVerifications,
         m20261105_create_apple_verifications::M20261105CreateAppleVerifications,
+        m20261223_unlink_verifications::M20261223UnlinkVerifications,
     },
 };
 
@@ -39,6 +40,7 @@ impl<'a> Migrator<'a> {
             Box::new(M20260324CreateIpVerifications),
             Box::new(M20260630CreateGoogleVerifications),
             Box::new(M20261105CreateAppleVerifications),
+            Box::new(M20261223UnlinkVerifications),
         ]
     }
 
@@ -294,6 +296,76 @@ mod tests {
                 .fetch_one(db.pool())
                 .await;
         assert!(result.is_err(), "Table should not exist");
+    }
+
+    #[sqlx::test]
+    async fn test_unlink_verifications_clears_existing_rows(pool: PgPool) {
+        let db = SqlDb::test_without_migrations(pool).await;
+        let migrator = Migrator::new(&db);
+        let mut earlier_migrations = Migrator::migrations();
+        let unlink = earlier_migrations.pop().unwrap();
+        assert_eq!(unlink.name(), "m20261223_unlink_verifications");
+        migrator.run_migrations(earlier_migrations).await.unwrap();
+        for (status, prelude_id) in [
+            ("PENDING", "pending-id"),
+            ("VERIFIED", "verified-id"),
+            ("FAILED", "failed-id"),
+        ] {
+            sqlx::query(
+                "INSERT INTO sms_verifications (phone_number_hash, prelude_id, status, signup_code) \
+                 VALUES ('phone-hash', $1, $2, 'code')",
+            )
+            .bind(prelude_id)
+            .bind(status)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        let issuer_tables = [
+            ("ip_verifications", "ip_address_hash"),
+            ("google_verifications", "google_identity_hash"),
+            ("apple_verifications", "apple_identity_hash"),
+        ];
+        for (table, hash_column) in issuer_tables {
+            sqlx::query(&format!(
+                "INSERT INTO {table} ({hash_column}, signup_code) VALUES ('hash', 'code')"
+            ))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+
+        migrator.run_all().await.unwrap();
+
+        let signup_code_columns: Vec<String> = sqlx::query_scalar(
+            "SELECT table_name::text FROM information_schema.columns \
+             WHERE table_schema = 'public' AND column_name = 'signup_code'",
+        )
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(signup_code_columns, ["lightning_verifications"]);
+        let prelude_ids: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT status, prelude_id FROM sms_verifications ORDER BY status")
+                .fetch_all(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            prelude_ids,
+            [
+                ("FAILED".to_string(), None),
+                ("PENDING".to_string(), Some("pending-id".to_string())),
+                ("VERIFIED".to_string(), None),
+            ]
+        );
+        // The rate limits still see the rows.
+        for (table, _) in issuer_tables {
+            let rows: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+            assert_eq!(rows, 1, "{table}");
+        }
     }
 
     #[sqlx::test]

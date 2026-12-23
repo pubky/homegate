@@ -4,3 +4,4 @@ pub mod m20260120_add_validation_attempts;
 pub mod m20260324_create_ip_verifications;
 pub mod m20260630_create_google_verifications;
 pub mod m20261105_create_apple_verifications;
+pub mod m20261223_unlink_verifications;

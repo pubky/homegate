@@ -11,7 +11,10 @@ use crate::{
         sql::{DbError, SqlDb},
     },
     ip_verification, ln_verification,
-    shared::{DEPENDENCY_REQUEST_TIMEOUT, HasherArgon2id, HomeserverAdminAPI, Metrics, SignupType},
+    shared::{
+        DEPENDENCY_REQUEST_TIMEOUT, HasherArgon2id, HomeserverAdminAPI, Metrics, SignupType,
+        data_retention,
+    },
     sms_verification::http::router,
 };
 
@@ -43,6 +46,7 @@ pub struct HttpServer {
     pub(crate) http_handle: Handle,
     pub(crate) http_socket: SocketAddr,
     metrics_handle: Option<Handle>,
+    pruner: tokio::task::JoinHandle<()>,
 }
 
 impl HttpServer {
@@ -187,10 +191,14 @@ impl HttpServer {
                 }
             };
 
+        // Started last, so a failed startup leaves no task behind.
+        let pruner = data_retention::spawn_pruner(db);
+
         Ok(Self {
             http_handle,
             http_socket,
             metrics_handle,
+            pruner,
         })
     }
 
@@ -225,6 +233,7 @@ impl HttpServer {
         if let Some(metrics_handle) = &self.metrics_handle {
             metrics_handle.graceful_shutdown(Some(Duration::from_secs(5)));
         }
+        self.pruner.abort();
     }
 
     /// Connect to the homeserver admin API, verify credentials, and fetch
