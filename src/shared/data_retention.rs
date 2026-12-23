@@ -14,7 +14,11 @@ use std::time::Duration;
 use chrono::{NaiveDateTime, TimeDelta, Utc};
 use tokio::task::JoinHandle;
 
+use crate::apple_verification::APPLE_VERIFICATIONS_TABLE;
+use crate::google_verification::GOOGLE_VERIFICATIONS_TABLE;
 use crate::infrastructure::sql::SqlDb;
+use crate::ip_verification::IP_VERIFICATIONS_TABLE;
+use crate::shared::VerificationTable;
 use crate::shared::rate_limited_signup_issuer::ANNUAL_WINDOW_DAYS;
 
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -31,10 +35,10 @@ const UNVERIFIED_SMS_RETENTION: TimeDelta = TimeDelta::days(7);
 const PAID_LIGHTNING_RETENTION: TimeDelta = TimeDelta::days(7);
 
 /// Tables written by `RateLimitedSignupIssuer`, which counts rows by `created_at`.
-const SIGNUP_ISSUER_TABLES: [&str; 3] = [
-    "ip_verifications",
-    "google_verifications",
-    "apple_verifications",
+const SIGNUP_ISSUER_TABLES: [VerificationTable; 3] = [
+    IP_VERIFICATIONS_TABLE,
+    GOOGLE_VERIFICATIONS_TABLE,
+    APPLE_VERIFICATIONS_TABLE,
 ];
 
 /// Prune now and then every hour, for as long as the returned task runs.
@@ -79,7 +83,7 @@ async fn prune_expired_rows(db: &SqlDb, now: NaiveDateTime) -> Result<u64, sqlx:
     for table in SIGNUP_ISSUER_TABLES {
         deleted += delete_before(
             db,
-            &format!("DELETE FROM {table} WHERE created_at < $1"),
+            &format!("DELETE FROM {} WHERE created_at < $1", table.name),
             now - RATE_LIMIT_RETENTION,
         )
         .await?;

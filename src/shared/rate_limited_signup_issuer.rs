@@ -48,7 +48,7 @@ use crate::infrastructure::config::SignupQuotaConfig;
 use crate::infrastructure::sql::{DbError, SqlDb, UnifiedExecutor};
 use crate::shared::{HomeserverAdminAPI, Metrics, SignupType};
 
-const WEEKLY_WINDOW_DAYS: i64 = 7;
+pub(crate) const WEEKLY_WINDOW_DAYS: i64 = 7;
 /// The longest window a rate limit looks back over. Rows older than this are
 /// deleted by `crate::shared::data_retention`.
 pub(crate) const ANNUAL_WINDOW_DAYS: i64 = 365;

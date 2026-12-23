@@ -14,3 +14,4 @@ mod tests;
 mod types;
 
 pub use http::router;
+pub(crate) use service::APPLE_VERIFICATIONS_TABLE;

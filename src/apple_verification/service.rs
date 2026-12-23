@@ -14,7 +14,7 @@ use crate::shared::{
 use super::error::AppleVerificationError;
 use super::types::AppleVerificationResponse;
 
-const APPLE_VERIFICATIONS_TABLE: VerificationTable = VerificationTable {
+pub(crate) const APPLE_VERIFICATIONS_TABLE: VerificationTable = VerificationTable {
     name: "apple_verifications",
     hash_column: "apple_identity_hash",
     signup_type: SignupType::Apple,

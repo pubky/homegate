@@ -30,3 +30,4 @@ mod tests;
 mod types;
 
 pub use http::router;
+pub(crate) use service::IP_VERIFICATIONS_TABLE;
